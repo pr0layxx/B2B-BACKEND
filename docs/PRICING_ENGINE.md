@@ -1,0 +1,3 @@
+# Pricing
+Use integer paise. Slabs must begin at product MOQ, be contiguous and end in an unlimited tier. Volume pricing applies the selected unit price to every unit in the group. Grouping is by product, colour or variant. Customer-specific price overrides the slab unit price. Variant adjustment follows. Customisations add service setup and per-piece charges. Taxes are then calculated for each line. Shipping is a server-configured flat fee or free threshold. GST uses basis points and integer half-up rounding. The customer sends expectedTotal at checkout; a detected change is a conflict. Price data is snapshotted on the order.
+

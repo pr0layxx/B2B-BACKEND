@@ -1,0 +1,113 @@
+import { describe,it,expect } from "vitest";
+import { randomUUID } from "node:crypto";
+import argon2 from "argon2";
+import { Secret,TOTP } from "otpauth";
+
+describe.runIf(process.env.RUN_DB_TESTS==="1")("MySQL API integration",()=>{
+ it("registers and authenticates, prevents concurrent stock and booking oversell, captures payment idempotently",async()=>{
+  if(!process.env.DATABASE_URL?.endsWith("/cozzon_test"))throw new Error("Dedicated cozzon_test database required");
+  const {buildApp}=await import("../src/app.js");
+  const {db}=await import("../src/core/db.js");
+  const {encryptSecret}=await import("../src/core/encryption.js");
+  const app=await buildApp();
+  const suffix=randomUUID().slice(0,8),password="UniqueTestPassword18!";
+  try{
+   const docs=await app.inject({method:"GET",url:"/docs/json"});
+   expect(docs.statusCode,docs.body).toBe(200);
+   expect(docs.json().paths["/api/v1/checkout"].post.requestBody).toBeDefined();
+   const customer=async(n:string)=>{
+    const email=n+"-"+suffix+"@example.com";
+    const registration=await app.inject({method:"POST",url:"/api/v1/auth/register",payload:{name:n,email,password,business:"Test garments"}});
+    expect(registration.statusCode,registration.body).toBe(201);
+    const uid=registration.json().data.id as string;
+    await db.user.update({where:{id:uid},data:{verifiedAt:new Date()}});
+    const login=await app.inject({method:"POST",url:"/api/v1/auth/login",payload:{email,password}});
+    expect(login.statusCode,login.body).toBe(200);
+    const auth={authorization:"Bearer "+login.json().data.accessToken};
+    const address=await app.inject({method:"POST",url:"/api/v1/businesses/addresses",headers:auth,payload:{name:n,line1:"Test road",city:"Kolkata",stateCode:"19",postalCode:"700001"}});
+    expect(address.statusCode,address.body).toBe(200);
+    return {uid,auth,address:address.json().data.id as string,refreshToken:login.json().data.refreshToken as string};
+   };
+   const [a,b]=await Promise.all([customer("A"),customer("B")]);
+   const role=await db.role.create({data:{name:"Tester-"+suffix,permissions:{create:{permission:{connectOrCreate:{where:{key:"*"},create:{key:"*"}}}}}}});
+   const secret=new Secret();
+   const adminEmail="admin-"+suffix+"@example.com";
+   await db.user.create({data:{name:"Admin",email:adminEmail,passwordHash:await argon2.hash(password),totpSecret:encryptSecret(secret.base32),verifiedAt:new Date(),roles:{create:{roleId:role.id}}}});
+   const adminLogin=await app.inject({method:"POST",url:"/api/v1/auth/login",payload:{email:adminEmail,password,totp:new TOTP({secret}).generate()}});
+   expect(adminLogin.statusCode,adminLogin.body).toBe(200);
+   const admin={authorization:"Bearer "+adminLogin.json().data.accessToken};
+   const denied=await app.inject({method:"GET",url:"/api/v1/admin/settings",headers:a.auth});
+   expect(denied.statusCode).toBe(403);
+   const category=await app.inject({method:"POST",url:"/api/v1/admin/categories",headers:admin,payload:{name:"Test",slug:"test-"+suffix}});
+   expect(category.statusCode,category.body).toBe(200);
+   const product=await app.inject({method:"POST",url:"/api/v1/admin/products",headers:admin,payload:{slug:"shirt-"+suffix,sku:"S-"+suffix,name:"Test shirt",description:"Fixture",categoryId:category.json().data.id,attributes:{fabric:"Cotton"},status:"ACTIVE",moq:10,hsn:"6109",taxBps:500,slabs:[{minimum:10,maximum:null,unitPrice:30000}]}});
+   expect(product.statusCode,product.body).toBe(200);
+   const pid=product.json().data.id;
+   const variant=await app.inject({method:"POST",url:"/api/v1/admin/products/"+pid+"/variants",headers:admin,payload:{sku:"V-"+suffix,attributes:{size:"M"}}});
+   expect(variant.statusCode,variant.body).toBe(200);
+   const vid=variant.json().data.id;
+   const stock=await app.inject({method:"POST",url:"/api/v1/admin/inventory/"+vid+"/adjust",headers:admin,payload:{delta:10,reason:"Integration fixture"}});
+   expect(stock.statusCode,stock.body).toBe(200);
+   const items=[{variantId:vid,quantity:10}];
+   const price=await app.inject({method:"POST",url:"/api/v1/checkout/price",headers:a.auth,payload:{items,stateCode:"19"}});
+   expect(price.statusCode,price.body).toBe(200);
+   expect(price.json().data.total).toBe(315000);
+   const place=(u:typeof a)=>app.inject({method:"POST",url:"/api/v1/checkout",headers:{...u.auth,"idempotency-key":"checkout-"+suffix},payload:{items,billingId:u.address,shippingId:u.address,expectedTotal:315000}});
+   const results=await Promise.all([place(a),place(b)]);
+   expect(results.map(r=>r.statusCode).sort(),results.map(r=>r.body).join("\n")).toEqual([200,409]);
+   const winner=results[0]!.statusCode===200?a:b,order=results.find(r=>r.statusCode===200)!.json().data;
+   const repeat=await place(winner);
+   expect(repeat.json().data.id).toBe(order.id);
+   const initiate=await app.inject({method:"POST",url:"/api/v1/payments/orders",headers:winner.auth,payload:{orderId:order.id}});
+   expect(initiate.statusCode,initiate.body).toBe(200);
+   for(let n=0;n<2;n++){
+    const capture=await app.inject({method:"POST",url:"/api/v1/payments/development/capture",headers:winner.auth,payload:{paymentId:initiate.json().data.id}});
+    expect(capture.statusCode,capture.body).toBe(200);
+   }
+   const inventory=await db.variant.findUniqueOrThrow({where:{id:vid}});
+   expect([inventory.stock,inventory.reserved]).toEqual([0,0]);
+   expect(await db.order.findUniqueOrThrow({where:{id:order.id}})).toMatchObject({status:"CONFIRMED",paid:315000,paymentStatus:"PAID"});
+   expect(await db.job.count({where:{key:"invoice:"+order.id}})).toBe(1);
+   const {invoice}=await import("../src/job-handlers.js");
+   await invoice({orderId:order.id});
+   await invoice({orderId:order.id});
+   const issued=await db.invoice.findFirstOrThrow({where:{orderId:order.id}});
+   expect(await db.invoice.count({where:{orderId:order.id}})).toBe(1);
+   const download=await app.inject({method:"GET",url:"/api/v1/invoices/"+issued.id+"/download",headers:winner.auth});
+   expect(download.statusCode).toBe(200);
+   expect(download.rawPayload.subarray(0,4).toString()).toBe("%PDF");
+   const loser=winner===a?b:a;
+   expect((await app.inject({method:"GET",url:"/api/v1/invoices/"+issued.id+"/download",headers:loser.auth})).statusCode).toBe(404);
+   const refund=await app.inject({method:"POST",url:"/api/v1/admin/payments/"+initiate.json().data.id+"/refunds",headers:{...admin,"idempotency-key":"refund-"+suffix},payload:{amount:10000,reason:"Integration test partial refund"}});
+   expect(refund.statusCode,refund.body).toBe(200);
+   const {refundJob}=await import("../src/modules/payments.js");
+   await refundJob({refundId:refund.json().data.id});
+   await refundJob({refundId:refund.json().data.id});
+   expect(await db.order.findUniqueOrThrow({where:{id:order.id}})).toMatchObject({refunded:10000,refundStatus:"PARTIAL"});
+   const rotated=await app.inject({method:"POST",url:"/api/v1/auth/refresh",payload:{refreshToken:loser.refreshToken}});
+   expect(rotated.statusCode,rotated.body).toBe(200);
+   const reused=await app.inject({method:"POST",url:"/api/v1/auth/refresh",payload:{refreshToken:loser.refreshToken}});
+   expect(reused.statusCode).toBe(401);
+   expect((await app.inject({method:"GET",url:"/api/v1/cart",headers:{authorization:"Bearer "+rotated.json().data.accessToken}})).statusCode).toBe(401);
+   const {settings}=await import("../src/core/settings.js");
+   const s=await settings();
+   const {availableAt}=await import("../src/modules/sales.js");
+   let start=new Date(Math.ceil((Date.now()+86400000)/60000)*60000);
+   while(!availableAt(start,s))start=new Date(+start+60000);
+   while(await db.bookingSlot.findUnique({where:{start}})){do{start=new Date(+start+60000);}while(!availableAt(start,s));}
+   const reserve=(name:string)=>app.inject({method:"POST",url:"/api/v1/bookings",payload:{start:start.toISOString(),email:name+"-"+suffix+"@example.com",name,business:"Test",phone:"1234567890",reason:"Test call"}});
+   const calls=await Promise.all([reserve("CallA"),reserve("CallB")]);
+   expect(calls.map(r=>r.statusCode).sort(),calls.map(r=>r.body).join("\n")).toEqual([201,409]);
+   const call=calls.find(r=>r.statusCode===201)!.json().data;
+   let next=new Date(+start+60000);
+   while(!availableAt(next,s)||await db.bookingSlot.findUnique({where:{start:next}}))next=new Date(+next+60000);
+   const moved=await app.inject({method:"POST",url:"/api/v1/bookings/"+call.id+"/reschedule",payload:{token:call.token,start:next.toISOString()}});
+   expect(moved.statusCode,moved.body).toBe(200);
+   expect((await db.bookingSlot.findUniqueOrThrow({where:{start}})).reserved).toBe(0);
+   const cancelled=await app.inject({method:"POST",url:"/api/v1/bookings/"+call.id+"/cancel",payload:{token:call.token}});
+   expect(cancelled.statusCode,cancelled.body).toBe(200);
+   expect((await db.bookingSlot.findUniqueOrThrow({where:{start:next}})).reserved).toBe(0);
+  }finally{await app.close();}
+ },60000);
+});
+

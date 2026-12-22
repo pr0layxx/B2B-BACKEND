@@ -1,0 +1,3 @@
+# Frontend integration
+Configure both frontend origins via ALLOWED_ORIGINS. API prefix /api/v1. Unwrap success.data; display error.message and branch on stable error.code. Use bearer tokens and refresh rotation. Public product list/detail and matrix endpoints provide variant IDs. Build a selection array and obtain authoritative /checkout/price with shipping state; submit the same selection, billingId, shippingId and expectedTotal using a stable Idempotency-Key for retries. If price or stock changes refresh the quote. Payment status is polled through order detail; do not trust browser callback. Admin uses separate permissions and TOTP.
+

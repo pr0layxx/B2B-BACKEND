@@ -1,0 +1,36 @@
+name: Backend CI
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: local-test
+          MYSQL_DATABASE: cozzon_test
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      DATABASE_URL: mysql://root:local-test@127.0.0.1:3306/cozzon_test
+      NODE_ENV: test
+      JWT_ACCESS_SECRET: local-test-access-secret-32-characters
+      JWT_REFRESH_SECRET: local-test-refresh-secret-32-characters
+      TOTP_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ALLOWED_ORIGINS: http://localhost:5173
+      PUBLIC_URL: http://localhost:3000
+      SMTP_FROM: test@example.com
+      RUN_DB_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', cache: npm}
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run db:migrate
+      - run: npm run lint
+      - run: npm run check
+      - run: npm run test:coverage
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+

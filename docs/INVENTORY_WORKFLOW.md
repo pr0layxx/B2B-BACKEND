@@ -1,0 +1,3 @@
+# Inventory
+Available stock equals physical minus reserved minus damaged. Made-to-order products bypass ready-stock reservations. Checkout creates reservations using a conditional SQL update in the order transaction and sorted variant IDs. The expiry worker releases held quantities for unpaid pending orders. Verified payment consumes held stock atomically after the configured advance threshold. Late captures enter reconciliation instead of silently confirming an expired order. Manual adjustments require a reason and append a movement. Paid cancellation and stock restoration require additional workflow implementation.
+

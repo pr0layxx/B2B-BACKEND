@@ -1,0 +1,492 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "mysql"
+  url = env("DATABASE_URL")
+}
+model User {
+  id String @id @default(uuid())
+  email String @unique @db.VarChar(254)
+  name String
+  passwordHash String
+  status String @default("ACTIVE")
+  verifiedAt DateTime?
+  totpSecret String?
+  failedLogins Int @default(0)
+  lockedUntil DateTime?
+  firstLogin DateTime?
+  lastLogin DateTime?
+  createdAt DateTime @default(now())
+  roles UserRole[]
+  sessions Session[]
+  tokens AuthToken[]
+  business Business?
+  addresses Address[]
+  carts CartItem[]
+  orders Order[]
+  files Media[]
+}
+model Role {
+  id String @id @default(uuid())
+  name String @unique
+  permissions RolePermission[]
+  users UserRole[]
+}
+model Permission {
+  key String @id
+  roles RolePermission[]
+}
+model UserRole {
+  userId String
+  roleId String
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  role Role @relation(fields:[roleId], references:[id], onDelete:Cascade)
+  @@id([userId,roleId])
+}
+model RolePermission {
+  roleId String
+  permissionKey String
+  role Role @relation(fields:[roleId], references:[id], onDelete:Cascade)
+  permission Permission @relation(fields:[permissionKey], references:[key], onDelete:Cascade)
+  @@id([roleId,permissionKey])
+}
+model Session {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  tokenHash String @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([userId,revokedAt])
+}
+model AuthToken {
+  hash String @id
+  userId String
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  purpose String
+  expiresAt DateTime
+  usedAt DateTime?
+}
+model Business {
+  userId String @id
+  user User @relation(fields:[userId], references:[id])
+  name String
+  phone String?
+  gstin String?
+  type String?
+  website String?
+  verified Boolean @default(false)
+}
+model Address {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields:[userId], references:[id])
+  name String
+  line1 String
+  line2 String?
+  city String
+  stateCode String
+  postalCode String
+  country String @default("IN")
+  @@index([userId])
+}
+model Setting {
+  key String @id
+  value Json
+  updatedAt DateTime @updatedAt
+}
+model Audit {
+  id String @id @default(uuid())
+  actorId String?
+  action String
+  entity String
+  entityId String
+  before Json?
+  after Json?
+  reason String?
+  requestId String?
+  createdAt DateTime @default(now())
+  @@index([entity,entityId,createdAt])
+}
+model Category {
+  id String @id @default(uuid())
+  name String
+  slug String @unique
+  parentId String?
+  parent Category? @relation("Tree",fields:[parentId],references:[id])
+  children Category[] @relation("Tree")
+  products Product[]
+}
+model Attribute {
+  id String @id @default(uuid())
+  name String @unique
+  values Json
+}
+model Product {
+  id String @id @default(uuid())
+  slug String @unique
+  sku String @unique
+  name String
+  description String @db.Text
+  categoryId String
+  category Category @relation(fields:[categoryId],references:[id])
+  attributes Json
+  media Json
+  status String @default("DRAFT")
+  featured Boolean @default(false)
+  moq Int @default(1)
+  maxQty Int?
+  increment Int @default(1)
+  aggregation String @default("PRODUCT")
+  madeToOrder Boolean @default(false)
+  leadDays Int @default(0)
+  hsn String
+  taxBps Int
+  taxInclusive Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  variants Variant[]
+  slabs PriceSlab[]
+  customerPrices CustomerPrice[]
+  @@index([status,categoryId,name])
+}
+model Variant {
+  id String @id @default(uuid())
+  productId String
+  product Product @relation(fields:[productId],references:[id])
+  sku String @unique
+  attributes Json
+  colour String?
+  adjustment Int @default(0)
+  moq Int @default(1)
+  active Boolean @default(true)
+  weightGrams Int @default(0)
+  stock Int @default(0)
+  reserved Int @default(0)
+  damaged Int @default(0)
+  incoming Int @default(0)
+  inProduction Int @default(0)
+  lowThreshold Int @default(0)
+  carts CartItem[]
+  orderItems OrderItem[]
+  reservations Reservation[]
+  movements Movement[]
+  @@index([productId,active])
+}
+model PriceSlab {
+  id String @id @default(uuid())
+  productId String
+  product Product @relation(fields:[productId],references:[id])
+  minimum Int
+  maximum Int?
+  unitPrice Int
+  @@unique([productId,minimum])
+}
+model CustomerPrice {
+  id String @id @default(uuid())
+  userId String
+  productId String
+  product Product @relation(fields:[productId],references:[id])
+  unitPrice Int
+  @@unique([userId,productId])
+}
+model CartItem {
+  userId String
+  variantId String
+  quantity Int
+  user User @relation(fields:[userId],references:[id])
+  variant Variant @relation(fields:[variantId],references:[id])
+  @@id([userId,variantId])
+}
+model Order {
+  id String @id @default(uuid())
+  number String @unique
+  userId String
+  user User @relation(fields:[userId],references:[id])
+  source String
+  status String @default("PENDING_PAYMENT")
+  paymentStatus String @default("UNPAID")
+  productionStatus String @default("NOT_REQUIRED")
+  fulfilmentStatus String @default("PENDING")
+  refundStatus String @default("NONE")
+  subtotal Int
+  tax Int
+  shipping Int
+  total Int
+  paid Int @default(0)
+  refunded Int @default(0)
+  currency String
+  billing Json
+  shippingAddress Json
+  taxSnapshot Json
+  notes String? @db.Text
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  items OrderItem[]
+  reservations Reservation[]
+  payments Payment[]
+  history OrderHistory[]
+  invoices Invoice[]
+  shipments Shipment[]
+  customisations OrderCustomisation[]
+  production ProductionJob?
+  @@index([userId,createdAt])
+  @@index([status,expiresAt])
+}
+model OrderItem {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  variantId String
+  variant Variant @relation(fields:[variantId],references:[id])
+  snapshot Json
+  quantity Int
+  unitPrice Int
+  subtotal Int
+  tax Int
+  dispatched Int @default(0)
+  cancelled Int @default(0)
+  reservations Reservation[]
+}
+model Reservation {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  itemId String
+  item OrderItem @relation(fields:[itemId],references:[id])
+  variantId String
+  variant Variant @relation(fields:[variantId],references:[id])
+  quantity Int
+  status String @default("HELD")
+  expiresAt DateTime
+  @@index([status,expiresAt])
+}
+model Movement {
+  id String @id @default(uuid())
+  variantId String
+  variant Variant @relation(fields:[variantId],references:[id])
+  delta Int
+  reservedDelta Int
+  reason String
+  actorId String?
+  reference String?
+  createdAt DateTime @default(now())
+  @@index([variantId,createdAt])
+}
+model OrderHistory {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  status String
+  reason String?
+  createdAt DateTime @default(now())
+}
+model Idempotency {
+  scope String
+  key String
+  fingerprint String
+  resultId String
+  createdAt DateTime @default(now())
+  @@id([scope,key])
+}
+model Payment {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  provider String
+  providerOrder String? @unique
+  providerPayment String? @unique
+  amount Int
+  status String
+  createdAt DateTime @default(now())
+  refunds Refund[]
+  @@index([orderId,status])
+}
+model Refund {
+  id String @id @default(uuid())
+  paymentId String
+  payment Payment @relation(fields:[paymentId],references:[id])
+  providerId String? @unique
+  amount Int
+  status String
+  reason String
+  createdAt DateTime @default(now())
+}
+model Webhook {
+  id String @id
+  payload Json
+  status String
+  createdAt DateTime @default(now())
+}
+model Invoice {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  number String @unique
+  type String
+  path String?
+  snapshot Json
+  createdAt DateTime @default(now())
+  @@unique([orderId,type])
+}
+model Shipment {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  courier String
+  awb String
+  items Json
+  status String
+  createdAt DateTime @default(now())
+}
+model Media {
+  id String @id @default(uuid())
+  ownerId String
+  owner User @relation(fields:[ownerId],references:[id])
+  path String @unique
+  mime String
+  bytes Int
+  public Boolean @default(false)
+  sha256 String
+  createdAt DateTime @default(now())
+}
+model Job {
+  id String @id @default(uuid())
+  type String
+  payload Json
+  key String @unique
+  status String @default("READY")
+  priority Int @default(0)
+  runAt DateTime @default(now())
+  attempts Int @default(0)
+  maxAttempts Int @default(5)
+  lockOwner String?
+  lockUntil DateTime?
+  error String?
+  completedAt DateTime?
+  @@index([status,runAt,priority])
+}
+model BookingSlot {
+  start DateTime @id
+  capacity Int
+  reserved Int @default(0)
+  bookings Booking[]
+}
+model Booking {
+  id String @id @default(uuid())
+  start DateTime
+  slot BookingSlot @relation(fields:[start],references:[start])
+  email String
+  name String
+  business String
+  phone String
+  reason String @db.Text
+  quantity Int?
+  tokenHash String
+  status String @default("CONFIRMED")
+  createdAt DateTime @default(now())
+  @@index([email,createdAt])
+}
+model Lead {
+  id String @id @default(uuid())
+  email String @unique
+  name String
+  business String?
+  phone String?
+  source String
+  stage String @default("NEW")
+  notes String? @db.Text
+  followUp DateTime?
+  assigneeId String?
+  createdAt DateTime @default(now())
+  @@index([stage,followUp])
+}
+model Content {
+  id String @id @default(uuid())
+  kind String
+  slug String
+  title String
+  body Json
+  status String @default("DRAFT")
+  displayOrder Int @default(0)
+  publishAt DateTime?
+  createdAt DateTime @default(now())
+  @@unique([kind,slug])
+  @@index([kind,status,publishAt,displayOrder])
+}
+model Customisation {
+  id String @id @default(uuid())
+  name String @unique
+  config Json
+  active Boolean @default(true)
+  selections OrderCustomisation[]
+}
+model OrderCustomisation {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  serviceId String
+  service Customisation @relation(fields:[serviceId],references:[id])
+  variantId String
+  quantity Int
+  amount Int
+  tax Int
+  snapshot Json
+  status String @default("PENDING")
+  revisions ArtworkRevision[]
+  @@index([orderId,status])
+}
+model ArtworkRevision {
+  id String @id @default(uuid())
+  customisationId String
+  customisation OrderCustomisation @relation(fields:[customisationId],references:[id])
+  mediaId String
+  revision Int
+  status String @default("PENDING")
+  approvedAt DateTime?
+  createdAt DateTime @default(now())
+  @@unique([customisationId,revision])
+}
+model ProductionJob {
+  id String @id @default(uuid())
+  orderId String @unique
+  order Order @relation(fields:[orderId],references:[id])
+  status String @default("PENDING")
+  assignedTo String?
+  estimatedCompletion DateTime?
+  completedAt DateTime?
+  notes String? @db.Text
+  history ProductionHistory[]
+}
+model ProductionHistory {
+  id String @id @default(uuid())
+  jobId String
+  job ProductionJob @relation(fields:[jobId],references:[id])
+  actorId String
+  stage String
+  createdAt DateTime @default(now())
+}
+model Quotation {
+  id String @id @default(uuid())
+  userId String
+  status String @default("REQUESTED")
+  revision Int @default(1)
+  details Json
+  expiresAt DateTime?
+  createdAt DateTime @default(now())
+  revisions QuotationRevision[]
+  @@index([userId,createdAt])
+}
+model QuotationRevision {
+  id String @id @default(uuid())
+  quotationId String
+  quotation Quotation @relation(fields:[quotationId],references:[id])
+  revision Int
+  snapshot Json
+  createdAt DateTime @default(now())
+  @@unique([quotationId,revision])
+}
+

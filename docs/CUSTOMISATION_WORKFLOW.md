@@ -1,0 +1,3 @@
+# Customisation
+Admin configures service eligibility, min/max, setup and unit charges, tax, lead time, artwork requirement and manual quote flag. Checkout accepts optional customisations [{serviceId, variantId, quantity, instructions}]. Quantity cannot exceed selected variant quantities. Setup applies once per service per order. Order snapshots retain service configuration. Customer uploads an image through /media and attaches its id to the order customisation. Admin reviews latest revision; production cannot advance until approved and order confirmed. Production progresses PENDING → IN_PROGRESS → QUALITY → COMPLETE, with QUALITY → REWORK → QUALITY available.
+

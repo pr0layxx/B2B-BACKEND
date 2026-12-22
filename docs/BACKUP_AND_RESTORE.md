@@ -1,0 +1,5 @@
+# Backup and restore
+Set BACKUP_DIR outside releases, MYSQL_CNF to a chmod 600 client option file, MYSQL_DATABASE and STORAGE_PATH. Run bash scripts/backup.sh under cron; RETENTION_DAYS defaults to 14. Take a maintenance window or use coordinated snapshots if exact file/DB alignment is required. Copy backups to an existing offsite computer via encrypted SSH. Save .env recovery information separately in an encrypted store. To restore, verify SHA256SUMS, create a new isolated schema, pipe gzip -dc database.sql.gz into mysql with a protected option file and that schema, extract storage.tar.gz into an empty test storage directory and check private permissions, configure a test app and verify records/invoice downloads. Never overwrite a live environment during restore rehearsal.
+
+Local restoration rehearsal: dumped the isolated MySQL 8.4 test schema and restored into a second schema. Source and restored product and order counts matched (three each). Archived the generated private PDF directory and verified the restored file hash matched (one of one). Full Ubuntu cron and service recovery rehearsal remains outstanding.
+

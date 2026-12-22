@@ -1,0 +1,41 @@
+name: Deploy CozzoN
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    concurrency:
+      group: cozzon-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24', cache: npm}
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run check
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Deploy release
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          tar -czf /tmp/cozzon-release.tar.gz --exclude=node_modules --exclude=.git --exclude=dist --exclude=.env --exclude=storage --exclude=coverage .
+          remote_bundle="/tmp/cozzon-${GITHUB_SHA}.tar.gz"
+          scp -o BatchMode=yes /tmp/cozzon-release.tar.gz "$VPS_USER@$VPS_HOST:$remote_bundle"
+          ssh -o BatchMode=yes "$VPS_USER@$VPS_HOST" "bash -s -- '$GITHUB_SHA' '$remote_bundle'" < scripts/deploy.sh
+
