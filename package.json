@@ -1,6 +1,6 @@
 {
   "name": "cozzon-b2b-backend",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -17,7 +17,12 @@
     "test:coverage": "vitest run --coverage",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
-    "db:seed": "tsx prisma/seed.ts"
+    "db:seed": "tsx prisma/seed.ts",
+    "preflight": "node scripts/preflight.mjs",
+    "business:bootstrap": "node scripts/bootstrap-business.mjs",
+    "verify:integrations": "node scripts/verify-integrations.mjs",
+    "benchmark:seed": "node scripts/seed-benchmark.mjs",
+    "benchmark": "node scripts/load.mjs"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.0",
@@ -44,13 +49,13 @@
     "@types/node": "^22.0.0",
     "@types/nodemailer": "^7.0.0",
     "@types/pdfkit": "^0.17.0",
-    "@vitest/coverage-v8": "^3.2.0",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^9.0.0",
     "prisma": "6.19.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
     "typescript-eslint": "^8.0.0",
-    "vitest": "^3.2.0"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "deepmerge-ts": "8.0.3",

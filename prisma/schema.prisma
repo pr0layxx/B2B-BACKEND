@@ -13,6 +13,7 @@ model User {
   status String @default("ACTIVE")
   verifiedAt DateTime?
   totpSecret String?
+  lastTotpStep BigInt?
   failedLogins Int @default(0)
   lockedUntil DateTime?
   firstLogin DateTime?
@@ -109,6 +110,7 @@ model Audit {
   requestId String?
   createdAt DateTime @default(now())
   @@index([entity,entityId,createdAt])
+  @@index([requestId])
 }
 model Category {
   id String @id @default(uuid())
@@ -150,6 +152,7 @@ model Product {
   variants Variant[]
   slabs PriceSlab[]
   customerPrices CustomerPrice[]
+  promotions Promotion[]
   @@index([status,categoryId,name])
 }
 model Variant {
@@ -217,6 +220,8 @@ model Order {
   total Int
   paid Int @default(0)
   refunded Int @default(0)
+  cancelledAmount Int @default(0)
+  advanceBps Int @default(10000)
   currency String
   billing Json
   shippingAddress Json
@@ -233,8 +238,12 @@ model Order {
   shipments Shipment[]
   customisations OrderCustomisation[]
   production ProductionJob?
+  quotation Quotation?
+  cancellations Cancellation[]
+  feedback Feedback[]
   @@index([userId,createdAt])
   @@index([status,expiresAt])
+  @@index([createdAt,status])
 }
 model OrderItem {
   id String @id @default(uuid())
@@ -302,8 +311,10 @@ model Payment {
   amount Int
   status String
   createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
   refunds Refund[]
   @@index([orderId,status])
+  @@index([provider,status,updatedAt])
 }
 model Refund {
   id String @id @default(uuid())
@@ -314,6 +325,8 @@ model Refund {
   status String
   reason String
   createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  @@index([status,updatedAt])
 }
 model Webhook {
   id String @id
@@ -327,10 +340,11 @@ model Invoice {
   order Order @relation(fields:[orderId],references:[id])
   number String @unique
   type String
+  issuanceKey String @default("initial")
   path String?
   snapshot Json
   createdAt DateTime @default(now())
-  @@unique([orderId,type])
+  @@unique([orderId,type,issuanceKey])
 }
 model Shipment {
   id String @id @default(uuid())
@@ -351,7 +365,9 @@ model Media {
   bytes Int
   public Boolean @default(false)
   sha256 String
+  deletedAt DateTime?
   createdAt DateTime @default(now())
+  @@index([deletedAt,createdAt])
 }
 model Job {
   id String @id @default(uuid())
@@ -373,7 +389,11 @@ model BookingSlot {
   start DateTime @id
   capacity Int
   reserved Int @default(0)
+  durationMinutes Int @default(30)
   bookings Booking[]
+}
+model BookingLock {
+  key String @id
 }
 model Booking {
   id String @id @default(uuid())
@@ -400,9 +420,25 @@ model Lead {
   stage String @default("NEW")
   notes String? @db.Text
   followUp DateTime?
+  reminderSentAt DateTime?
   assigneeId String?
+  convertedUserId String?
+  estimatedValue Int?
+  lostReason String?
+  tags Json?
+  activities LeadActivity[]
   createdAt DateTime @default(now())
   @@index([stage,followUp])
+}
+model LeadActivity {
+  id String @id @default(uuid())
+  leadId String
+  lead Lead @relation(fields:[leadId],references:[id])
+  actorId String
+  type String
+  notes String @db.Text
+  createdAt DateTime @default(now())
+  @@index([leadId,createdAt])
 }
 model Content {
   id String @id @default(uuid())
@@ -444,6 +480,8 @@ model ArtworkRevision {
   customisationId String
   customisation OrderCustomisation @relation(fields:[customisationId],references:[id])
   mediaId String
+  proofMediaId String?
+  reviewNotes String? @db.Text
   revision Int
   status String @default("PENDING")
   approvedAt DateTime?
@@ -476,6 +514,8 @@ model Quotation {
   revision Int @default(1)
   details Json
   expiresAt DateTime?
+  orderId String? @unique
+  order Order? @relation(fields:[orderId],references:[id])
   createdAt DateTime @default(now())
   revisions QuotationRevision[]
   @@index([userId,createdAt])
@@ -486,7 +526,67 @@ model QuotationRevision {
   quotation Quotation @relation(fields:[quotationId],references:[id])
   revision Int
   snapshot Json
+  path String?
   createdAt DateTime @default(now())
   @@unique([quotationId,revision])
+}
+model Promotion {
+  id String @id @default(uuid())
+  productId String
+  product Product @relation(fields:[productId],references:[id])
+  label String
+  minimum Int
+  unitPrice Int
+  startsAt DateTime
+  endsAt DateTime
+  active Boolean @default(true)
+  @@index([productId,active,startsAt,endsAt])
+}
+model GuestCart {
+  hash String @id
+  items Json
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@index([expiresAt])
+}
+model Cancellation {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  items Json
+  amount Int
+  reason String
+  actorId String
+  createdAt DateTime @default(now())
+  @@index([orderId,createdAt])
+}
+model Feedback {
+  id String @id @default(uuid())
+  orderId String
+  order Order @relation(fields:[orderId],references:[id])
+  rating Int
+  comment String @db.Text
+  displayName String
+  status String @default("PENDING")
+  featured Boolean @default(false)
+  displayOrder Int @default(0)
+  createdAt DateTime @default(now())
+  @@unique([orderId])
+  @@index([status,displayOrder,createdAt])
+}
+model DeliveryLog {
+  id String @id @default(uuid())
+  jobId String?
+  template String
+  recipient String
+  status String
+  messageId String?
+  error String?
+  createdAt DateTime @default(now())
+  @@index([jobId,createdAt])
+}
+model InvoiceSequence {
+  scope String @id
+  next Int @default(1)
 }
 

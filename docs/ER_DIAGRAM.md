@@ -30,6 +30,11 @@ erDiagram
  BookingSlot ||--o{ Booking : contains
  Quotation ||--o{ QuotationRevision : revises
  User ||--o{ Media : uploads
+ Product ||--o{ Promotion : prices
+ Order ||--o{ Cancellation : adjusts
+ Order ||--o{ Feedback : receives
+ Order ||--o| Quotation : converted
+ Lead ||--o{ LeadActivity : tracks
 ```
-Setting, Lead, Content, Attribute, Audit, Webhook, Job and Idempotency have independent operational keys. See the Prisma schema for fields, indexes and deletion behavior.
+Setting, GuestCart, InvoiceSequence, BookingLock, Content, Attribute, Audit, Webhook, DeliveryLog, Job and Idempotency have independent operational keys. See the Prisma schema for fields, indexes and deletion behavior.
 

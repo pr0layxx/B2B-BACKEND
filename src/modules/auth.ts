@@ -4,7 +4,7 @@ import argon2 from "argon2";
 import { randomBytes,createHash } from "node:crypto";
 import { createSigner,createVerifier } from "fast-jwt";
 import { TOTP,Secret } from "otpauth";
-import { db } from "../core/db.js";
+import { db,type Tx } from "../core/db.js";
 import { env } from "../core/config.js";
 import { ApiError,identity,invariant,ok,id } from "../core/http.js";
 import { enqueue } from "../core/jobs.js";
@@ -21,36 +21,50 @@ function verifyRefresh(value:string) {
  try {return z.object({sid:id,typ:z.literal("refresh"),jti:z.string()}).parse(decodeRefresh(value)).sid;}
  catch {throw new ApiError(401,"INVALID_REFRESH","Invalid refresh token");}
 }
-async function sendToken(userId:string,to:string,purpose:string) {
+async function issueToken(tx:Tx,userId:string,to:string,purpose:string) {
  const token=opaque();
- await db.$transaction(async tx=>{
  await tx.authToken.create({data:{hash:digest(token),userId,purpose,expiresAt:new Date(Date.now()+3600000)}});
  await enqueue(tx,"email",purpose+":"+digest(token),{to,template:purpose,variables:{token}});
- });
 }
+async function sendToken(userId:string,to:string,purpose:string){return db.$transaction(tx=>issueToken(tx,userId,to,purpose));}
+async function failedLogin(userId:string){
+ await db.$executeRaw`UPDATE User SET failedLogins=IF(lockedUntil IS NOT NULL AND lockedUntil<UTC_TIMESTAMP(3),1,failedLogins+1),lockedUntil=IF(failedLogins>=5,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 15 MINUTE),NULL) WHERE id=${userId}`;
+}
+let dummyHash:Promise<string>|undefined;
 export async function authRoutes(app:FastifyInstance) {
  app.post("/register",async(req,reply)=>{
  const b=z.object({name:z.string().min(1).max(100),email,password,business:z.string().min(1).max(150),phone:z.string().max(30).optional(),gstin:z.string().regex(/^[0-9A-Z]{15}$/).optional()}).strict().parse(req.body);
- const s=await settings();invariant(!s.requireGstin||b.gstin,"GSTIN_REQUIRED","GSTIN required");
+ const s=await settings();invariant(s.registrationEnabled,"REGISTRATION_DISABLED","Registration unavailable",403);invariant(!s.requireGstin||b.gstin,"GSTIN_REQUIRED","GSTIN required");
  const hash=await argon2.hash(b.password,{type:argon2.argon2id});
  const u=await db.$transaction(async tx=>{
  await tx.role.createMany({data:[{name:"Customer"}],skipDuplicates:true});
  const role=await tx.role.findUniqueOrThrow({where:{name:"Customer"}});
  const user=await tx.user.create({data:{name:b.name,email:b.email,passwordHash:hash,business:{create:{name:b.business,phone:b.phone,gstin:b.gstin}},roles:{create:{roleId:role.id}}}});
  await tx.lead.upsert({where:{email:b.email},create:{email:b.email,name:b.name,business:b.business,phone:b.phone,source:"REGISTRATION"},update:{}});
+ await issueToken(tx,user.id,user.email,"verify");
  return user;
- });await sendToken(u.id,u.email,"verify");return reply.code(201).send(ok({id:u.id}));
+ });return reply.code(201).send(ok({id:u.id}));
  });
  app.post("/login",{config:{rateLimit:{max:10,timeWindow:"1 minute"}}},async req=>{
  const b=z.object({email,password:z.string().max(128),totp:z.string().regex(/^\d{6}$/).optional()}).parse(req.body);
  const u=await db.user.findUnique({where:{email:b.email},include:{roles:{include:{role:{include:{permissions:true}}}}}});
- invariant(u&&u.status==="ACTIVE"&&(!u.lockedUntil||u.lockedUntil<new Date()),"INVALID_LOGIN","Invalid credentials",401);
+ if(!u){dummyHash??=argon2.hash(opaque(),{type:argon2.argon2id});await argon2.verify(await dummyHash,b.password);throw new ApiError(401,"INVALID_LOGIN","Invalid credentials");}
+ invariant(u.status==="ACTIVE"&&(!u.lockedUntil||u.lockedUntil<new Date()),"INVALID_LOGIN","Invalid credentials",401);
  const valid=await argon2.verify(u.passwordHash,b.password);
- if(!valid){await db.$executeRaw`UPDATE User SET failedLogins=failedLogins+1,lockedUntil=IF(failedLogins>=5,DATE_ADD(UTC_TIMESTAMP(3),INTERVAL 15 MINUTE),lockedUntil) WHERE id=${u.id}`;throw new (await import("../core/http.js")).ApiError(401,"INVALID_LOGIN","Invalid credentials");}
+ if(!valid){await failedLogin(u.id);throw new ApiError(401,"INVALID_LOGIN","Invalid credentials");}
  const admin=u.roles.some(r=>r.role.permissions.length>0);
- if(admin) invariant(u.totpSecret&&b.totp&&new TOTP({secret:Secret.fromBase32(decryptSecret(u.totpSecret))}).validate({token:b.totp,window:1})!==null,"TOTP_REQUIRED","Valid administrator TOTP required",401);
+ let step:bigint|undefined;
+ if(admin){
+ const timestamp=Date.now(),delta=u.totpSecret&&b.totp?new TOTP({secret:Secret.fromBase32(decryptSecret(u.totpSecret))}).validate({token:b.totp,window:1,timestamp}):null;
+ if(delta===null){await failedLogin(u.id);throw new ApiError(401,"TOTP_REQUIRED","Valid administrator TOTP required");}
+ step=BigInt(Math.floor(timestamp/30000)+delta);
+ }
  const sid=crypto.randomUUID(), token=refresh(sid);
- await db.$transaction([db.user.update({where:{id:u.id},data:{failedLogins:0,lockedUntil:null,firstLogin:u.firstLogin??new Date(),lastLogin:new Date()}}),db.session.create({data:{id:sid,userId:u.id,tokenHash:digest(token),expiresAt:new Date(Date.now()+30*86400000)}})]);
+ await db.$transaction(async tx=>{
+ const changed=await tx.user.updateMany({where:{id:u.id,status:"ACTIVE",passwordHash:u.passwordHash,OR:[{lockedUntil:null},{lockedUntil:{lt:new Date()}}],...(step!==undefined?{AND:[{OR:[{lastTotpStep:null},{lastTotpStep:{lt:step}}]}]}:{})},data:{failedLogins:0,lockedUntil:null,firstLogin:u.firstLogin??new Date(),lastLogin:new Date(),lastTotpStep:step}});
+ invariant(changed.count,"INVALID_LOGIN","Credentials changed or TOTP already used",401);
+ await tx.session.create({data:{id:sid,userId:u.id,tokenHash:digest(token),expiresAt:new Date(Date.now()+30*86400000)}});
+ });
  return ok({accessToken:app.jwt.sign({sub:u.id,sid},{expiresIn:"10m"}),refreshToken:token});
  });
  app.post("/refresh",async req=>{
@@ -70,7 +84,8 @@ export async function authRoutes(app:FastifyInstance) {
  app.post("/logout-all",async req=>{const u=await identity(req);await db.session.updateMany({where:{userId:u.id,revokedAt:null},data:{revokedAt:new Date()}});return ok(null);});
  app.get("/sessions",async req=>{const u=await identity(req);return ok(await db.session.findMany({where:{userId:u.id},select:{id:true,createdAt:true,expiresAt:true,revokedAt:true},take:100,orderBy:{createdAt:"desc"}}));});
  app.delete("/sessions/:id",async req=>{const u=await identity(req);await db.session.updateMany({where:{id:id.parse((req.params as {id:string}).id),userId:u.id},data:{revokedAt:new Date()}});return ok(null);});
- app.post("/forgot-password",async req=>{const b=z.object({email}).parse(req.body);const u=await db.user.findUnique({where:{email:b.email}});if(u)await sendToken(u.id,u.email,"reset");return ok(null);});
+ app.post("/forgot-password",{config:{rateLimit:{max:5,timeWindow:"1 minute"}}},async req=>{const b=z.object({email}).parse(req.body);const u=await db.user.findUnique({where:{email:b.email}});if(u&&u.status==="ACTIVE")await sendToken(u.id,u.email,"reset");return ok(null);});
+ app.post("/resend-verification",{config:{rateLimit:{max:5,timeWindow:"1 minute"}}},async req=>{const b=z.object({email}).parse(req.body);const u=await db.user.findUnique({where:{email:b.email}});if(u&&!u.verifiedAt&&u.status==="ACTIVE")await sendToken(u.id,u.email,"verify");return ok(null);});
  for(const purpose of ["verify","reset"] as const) app.post(purpose==="verify"?"/verify-email":"/reset-password",async req=>{
  const b=z.object({token:z.string().max(128),password:purpose==="reset"?password:password.optional()}).parse(req.body);
  const hash=digest(b.token);
@@ -80,7 +95,7 @@ export async function authRoutes(app:FastifyInstance) {
  invariant(token&&token.purpose===purpose&&!token.usedAt&&token.expiresAt>new Date(),"INVALID_TOKEN","Token expired or invalid");
  const consumed=await tx.authToken.updateMany({where:{hash,usedAt:null},data:{usedAt:new Date()}});invariant(consumed.count,"INVALID_TOKEN","Token already used");
  await tx.user.update({where:{id:token.userId},data:purpose==="verify"?{verifiedAt:new Date()}:{passwordHash:newHash,failedLogins:0,lockedUntil:null}});
- if(purpose==="reset")await tx.session.updateMany({where:{userId:token.userId},data:{revokedAt:new Date()}});
+ if(purpose==="reset"){await tx.session.updateMany({where:{userId:token.userId},data:{revokedAt:new Date()}});await tx.authToken.updateMany({where:{userId:token.userId,purpose:"reset",usedAt:null},data:{usedAt:new Date()}});}
  });return ok(null);
  });
  app.post("/change-password",async req=>{

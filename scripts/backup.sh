@@ -11,7 +11,13 @@ tmp="$(mktemp -d "$BACKUP_DIR/.backup.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 mysqldump --defaults-extra-file="$MYSQL_CNF" --single-transaction --no-tablespaces "$MYSQL_DATABASE" | gzip > "$tmp/database.sql.gz"
 tar -czf "$tmp/storage.tar.gz" -C "$STORAGE_PATH" .
-(cd "$tmp" && sha256sum database.sql.gz storage.tar.gz > SHA256SUMS)
+if [[ -n "${ENCRYPTED_CONFIG_RECOVERY:-}" ]]; then
+ [[ -f "$ENCRYPTED_CONFIG_RECOVERY" ]]
+ install -m 600 "$ENCRYPTED_CONFIG_RECOVERY" "$tmp/config-recovery.encrypted"
+ (cd "$tmp" && sha256sum database.sql.gz storage.tar.gz config-recovery.encrypted > SHA256SUMS)
+else
+ (cd "$tmp" && sha256sum database.sql.gz storage.tar.gz > SHA256SUMS)
+fi
 mv "$tmp" "$BACKUP_DIR/$stamp"
 trap - EXIT
 find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -name '20*Z' -mtime "+${RETENTION_DAYS:-14}" -exec rm -rf -- {} +

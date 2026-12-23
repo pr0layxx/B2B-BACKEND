@@ -20,6 +20,7 @@ if [[ -n "${MIGRATION_DATABASE_URL:-}" ]]; then
 else
  npm run db:migrate
 fi
+npm run preflight
 old="$(readlink -f "$root/current" || true)"
 ln -s "$release" "$root/current.next"
 mv -Tf "$root/current.next" "$root/current"

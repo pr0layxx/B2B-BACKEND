@@ -7,9 +7,11 @@ import argon2 from "argon2";
 import { Secret } from "otpauth";
 import { encryptSecret } from "../core/encryption.js";
 import { randomBytes } from "node:crypto";
+import { statfs } from "node:fs/promises";
+import { env } from "../core/config.js";
 const permissions=["products.create","products.update","inventory.adjust","orders.create","orders.view","orders.cancel","orders.fulfil","settings.update","customers.view","customers.manage","bookings.manage","crm.manage","quotations.manage","content.manage","audit.view","jobs.manage","reports.view","system.view","customisations.manage","production.manage","media.manage","invoices.view","payments.record","payments.refund"];
 const kind=z.enum(["CMS","PORTFOLIO","TESTIMONIAL"]);
-const content=z.object({kind,slug:z.string().regex(/^[a-z0-9-]{1,100}$/),title:z.string().max(200),body:z.record(z.string(),z.union([z.string().max(20000).refine(v=>!/[<>]/.test(v)),z.number().finite(),z.boolean(),z.array(z.string().max(200).refine(v=>!/[<>]/.test(v))).max(100)])),status:z.enum(["DRAFT","PUBLISHED","ARCHIVED"]),displayOrder:z.number().int().default(0),publishAt:z.coerce.date().nullable().default(null)}).strict();
+export const content=z.object({kind,slug:z.string().regex(/^[a-z0-9-]{1,100}$/),title:z.string().max(200),body:z.record(z.string(),z.union([z.string().max(20000).refine(v=>!/[<>]/.test(v)),z.number().finite(),z.boolean(),z.array(z.string().max(200).refine(v=>!/[<>]/.test(v))).max(100)])),status:z.enum(["DRAFT","PUBLISHED","ARCHIVED"]),displayOrder:z.number().int().default(0),publishAt:z.coerce.date().nullable().default(null)}).strict();
 export async function adminRoutes(app:FastifyInstance){
  app.get("/admin/roles",async req=>{await identity(req,"*");return ok({availablePermissions:permissions,roles:await db.role.findMany({...pageArgs(page.parse(req.query)),include:{permissions:true}})});});
  app.post("/admin/roles",async req=>{
@@ -55,18 +57,25 @@ export async function adminRoutes(app:FastifyInstance){
  await tx.audit.create({data:{actorId:u.id,requestId:req.id,action:"UPDATE",entity:"Staff",entityId:uid,after:json(b)}});
  });return ok(null);
  });
- app.get("/settings/public",async()=>{const {brand,currency,supportEmail,showPrices,socialLinks}=await settings();return ok({brand,currency,supportEmail,showPrices,socialLinks});});
+ app.get("/settings/public",async()=>{const {brand,platformName,logoMediaId,faviconMediaId,companyInformation,contactPhone,cancellationPolicy,returnPolicy,featureFlags,registrationEnabled,testimonialsVisible,portfolioVisible,currency,supportEmail,showPrices,socialLinks,paymentMethods}=await settings();return ok({brand,platformName,logoMediaId,faviconMediaId,companyInformation,contactPhone,cancellationPolicy,returnPolicy,featureFlags,registrationEnabled,testimonialsVisible,portfolioVisible,currency,supportEmail,showPrices,socialLinks,paymentMethods});});
  app.get("/admin/settings",async req=>{await identity(req,"settings.update");return ok(await settings(true));});
  app.put("/admin/settings",async req=>{const u=await identity(req,"settings.update");return ok(await updateSettings(req.body,u.id,req.id));});
  app.get("/content/:kind",async req=>{
  const k=kind.parse((req.params as {kind:string}).kind);
+ const s=await settings();if(k==="PORTFOLIO"&&!s.portfolioVisible||k==="TESTIMONIAL"&&!s.testimonialsVisible)return ok([]);
  return ok(await db.content.findMany({where:{kind:k,status:"PUBLISHED",OR:[{publishAt:null},{publishAt:{lte:new Date()}}]},...pageArgs(page.parse(req.query)),orderBy:{displayOrder:"asc"}}));
  });
- app.get("/content/:kind/:slug",async req=>{const p=z.object({kind,slug:z.string().max(100)}).parse(req.params);const row=await db.content.findFirst({where:{...p,status:"PUBLISHED",OR:[{publishAt:null},{publishAt:{lte:new Date()}}]}});invariant(row,"NOT_FOUND","Content not found",404);return ok(row);});
+ app.get("/content/:kind/:slug",async req=>{const p=z.object({kind,slug:z.string().max(100)}).parse(req.params),s=await settings();invariant(!(p.kind==="PORTFOLIO"&&!s.portfolioVisible||p.kind==="TESTIMONIAL"&&!s.testimonialsVisible),"NOT_FOUND","Content unavailable",404);const row=await db.content.findFirst({where:{...p,status:"PUBLISHED",OR:[{publishAt:null},{publishAt:{lte:new Date()}}]}});invariant(row,"NOT_FOUND","Content not found",404);return ok(row);});
  app.get("/admin/content",async req=>{await identity(req,"content.manage");return ok(await db.content.findMany({...pageArgs(page.parse(req.query)),orderBy:{createdAt:"desc"}}));});
  app.post("/admin/content",async req=>{await identity(req,"content.manage");const b=content.parse(req.body);return ok(await db.content.create({data:{...b,body:json(b.body)}}));});
  app.put("/admin/content/:id",async req=>{await identity(req,"content.manage");const b=content.parse(req.body);return ok(await db.content.update({where:{id:id.parse((req.params as {id:string}).id)},data:{...b,body:json(b.body)}}));});
- app.get("/admin/customers",async req=>{await identity(req,"customers.view");return ok(await db.user.findMany({...pageArgs(page.parse(req.query)),select:{id:true,email:true,name:true,status:true,verifiedAt:true,business:true,createdAt:true,lastLogin:true},orderBy:{createdAt:"desc"}}));});
+ app.get("/admin/customers",async req=>{await identity(req,"customers.view");const q=page.extend({q:z.string().max(100).optional(),status:z.enum(["ACTIVE","BLOCKED","INACTIVE"]).optional()}).parse(req.query);return ok(await db.user.findMany({where:{status:q.status,roles:{some:{role:{name:"Customer"}}},OR:q.q?[{name:{contains:q.q}},{email:{contains:q.q}},{business:{name:{contains:q.q}}}]:undefined},...pageArgs(q),select:{id:true,email:true,name:true,status:true,verifiedAt:true,business:true,createdAt:true,lastLogin:true},orderBy:{createdAt:"desc"}}));});
+ app.get("/admin/customers/:id",async req=>{
+ await identity(req,"customers.view");const uid=id.parse((req.params as {id:string}).id);
+ const row=await db.user.findFirst({where:{id:uid,roles:{some:{role:{name:"Customer"}}}},select:{id:true,name:true,email:true,status:true,verifiedAt:true,business:true,addresses:true,createdAt:true,firstLogin:true,lastLogin:true,orders:{take:20,orderBy:{createdAt:"desc"},select:{id:true,number:true,status:true,total:true,paid:true,refunded:true,createdAt:true}}}});
+ invariant(row,"NOT_FOUND","Customer unavailable",404);
+ const totals=await db.order.aggregate({where:{userId:uid},_sum:{total:true,paid:true,refunded:true},_count:true});return ok({...row,totals});
+ });
  app.post("/admin/customers",async req=>{
  const u=await identity(req,"customers.manage"),b=z.object({name:z.string().min(1).max(100),email:z.string().email().max(254).transform(v=>v.toLowerCase()),business:z.string().min(1).max(150),phone:z.string().max(30).optional(),gstin:z.string().regex(/^[0-9A-Z]{15}$/).optional(),verified:z.boolean().default(false)}).strict().parse(req.body);
  const hash=await argon2.hash(randomBytes(32).toString("base64url"),{type:argon2.argon2id});
@@ -98,6 +107,10 @@ export async function adminRoutes(app:FastifyInstance){
  const [orders,counts,revenue,customers,bookings,backlog]=await Promise.all([db.order.count({where}),db.order.groupBy({by:["status"],where,_count:true}),db.order.aggregate({where,_sum:{total:true,paid:true,refunded:true}}),db.user.count({where}),db.booking.count({where}),db.job.count({where:{status:"READY"}})]);
  return ok({orders,counts,revenue:revenue._sum,customers,bookings,backlog});
  });
- app.get("/admin/system",async req=>{await identity(req,"system.view");return ok({database:"ready",uptime:process.uptime(),memory:process.memoryUsage(),jobs:await db.job.groupBy({by:["status"],_count:true})});});
+ app.get("/admin/system",async req=>{
+ await identity(req,"system.view");
+ const [jobs,heartbeat,disk]=await Promise.all([db.job.groupBy({by:["status"],_count:true}),db.job.findFirst({where:{type:"expire",status:"DONE"},orderBy:{completedAt:"desc"},select:{completedAt:true}}),statfs(env.STORAGE_PATH).catch(()=>null)]);
+ return ok({database:"ready",uptime:process.uptime(),memory:process.memoryUsage(),jobs,worker:{lastCompletedAt:heartbeat?.completedAt,healthy:!!heartbeat?.completedAt&&Date.now()-+heartbeat.completedAt<180000},disk:disk?{freeBytes:disk.bavail*disk.bsize,totalBytes:disk.blocks*disk.bsize}:null,version:"0.2.0"});
+ });
 }
 

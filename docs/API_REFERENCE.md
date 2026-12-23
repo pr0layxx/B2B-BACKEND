@@ -1,5 +1,66 @@
 # REST API reference
 
+## Version 0.2.0 additions
+
+| Method | Path (under /api/v1) | Scope / input |
+|---|---|---|
+| POST | /auth/resend-verification | email |
+| POST, GET, PUT | /guest-cart | create capability; subsequent requests use X-Guest-Cart header; PUT selection array |
+| POST | /guest-cart/merge | authenticated customer and X-Guest-Cart |
+| GET | /products | q, categoryId, attribute, value, available, featured, minPrice, maxPrice, sort, page, limit |
+| GET, POST | /admin/products/:id/promotions | products.update; label, minimum, unitPrice, startsAt, endsAt, active |
+| PUT | /admin/promotions/:id | products.update |
+| GET | /admin/products/export | products.update; paginated CSV, q/categoryId/status filters |
+| POST | /admin/products/import | products.create and products.update; JSON body csv containing exported columns |
+| PUT | /admin/categories/:id | products.update; name, slug, parentId |
+| PUT | /admin/attributes/:id | products.update; name, values |
+| GET | /admin/inventory | inventory.adjust; low=true for low stock |
+| POST | /admin/inventory/:id/adjust | delta, optional damagedDelta/incomingDelta/inProductionDelta, reason |
+| POST | /checkout/price | existing selection plus optional postalCode, shippingMethod DELIVERY or PICKUP |
+| POST | /checkout | shippingMethod optional, owned addresses authoritative |
+| GET | /admin/orders/:id | orders.view |
+| POST | /admin/orders/:id/cancellations | orders.cancel; items [{itemId,quantity}], reason, optional productionDisposition RESTOCK or SCRAP; Idempotency-Key |
+| POST | /admin/orders/:id/reconcile | payments.record; action RESUME or CANCEL_REFUNDED, reason |
+| POST | /admin/payments/:id/reconcile | payments.record; queues recovery |
+| POST | /admin/payments/:id/manual-refund | payments.refund; amount, bank reference, reason |
+| GET | /admin/invoices | invoices.view |
+| POST | /admin/invoices/:id/corrections | payments.refund; type CREDIT_NOTE or DEBIT_NOTE, reason, subtotal/cgst/sgst/igst, Idempotency-Key |
+| POST | /admin/artwork/:id/review | approve, proofMediaId required for proof approval, notes |
+| POST | /customisations/artwork/:id/respond | customer proof approval or rejection, notes |
+| PATCH | /admin/bookings/:id | bookings.manage; CANCELLED, COMPLETED or NO_SHOW and reason |
+| POST | /enquiries | public contact/business and enquiry notes |
+| POST | /admin/leads | crm.manage; manual contact details |
+| GET, POST | /admin/leads/:id/activities | crm.manage; type CALL, EMAIL, MESSAGE, NOTE, MEETING; notes |
+| POST | /admin/leads/:id/convert | crm.manage; links or creates customer |
+| PUT | /admin/quotations/:id | quotations.manage; structured offer described below |
+| GET | /quotations/:id | customer owner |
+| POST | /quotations/:id/price | accepted quotation, billingId, shippingId, shippingMethod |
+| POST | /quotations/:id/convert | above plus expectedTotal and Idempotency-Key |
+| GET | /quotations/revisions/:id/download | customer owner or quotations.manage |
+| GET, POST | /feedback | public published list; authenticated completed-order feedback submission |
+| GET, PATCH | /admin/feedback | list, moderation at /admin/feedback/:id; status/featured/displayOrder/reason |
+| GET | /admin/reports/sales | reports.view; from and to ISO timestamps (max 366 days) |
+| GET | /admin/reports/orders.csv | reports.view; from, to, page, limit |
+| GET | /admin/notifications | jobs.manage; status filter |
+| POST | /media | multipart; staff may upload MP4/WebM, subject to FFmpeg and limits |
+| DELETE | /media/:id | owner/staff; unavailable if referenced or published |
+| GET | /admin/customers/:id | customers.view |
+
+Example structured quotation offer (minor units, actual UUIDs from catalogue):
+
+```json
+{
+  "revision": 1,
+  "terms": "Confirmed delivery terms",
+  "items": [{"variantId":"<UUID>","quantity":20,"unitPrice":25000}],
+  "customisations": [],
+  "customPrices": [],
+  "expiresAt": "2027-01-15T12:00:00Z"
+}
+```
+
+Each negotiated custom price contains serviceId, variantId, quantity, amount (total charge in minor units) and taxBps. Conversion recomputes GST and shipping using the customer's owned address, then compares expectedTotal.
+
 Base path /api/v1. Success response is {success:true,message,data}; some list routes include meta. Error responses include success:false, error.code, error.message, optional validation issues, and requestId. JSON requests use Content-Type: application/json. Protected requests require Authorization: Bearer <access-token>. Admin permissions are checked server-side. All monetary amounts are integer paise and timestamps use UTC ISO 8601. IDs are UUIDs. Page parameters page (default 1) and limit (default 20, maximum 100) apply where supported.
 
 Fastify Swagger route discovery is at /docs and /docs/json in development. Zod validators are implemented in src/modules. The generated OpenAPI includes core workflow body schemas, parameters, bearer requirements and response envelopes; remaining route payloads and detailed response data schemas need enrichment before release.
